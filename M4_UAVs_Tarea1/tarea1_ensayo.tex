@@ -1,0 +1,227 @@
+\documentclass[12pt, letterpaper]{article}
+
+% ── Paquetes ──────────────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{setspace}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{cite}
+\usepackage{float}
+
+\geometry{
+    top    = 2.5cm,
+    bottom = 2.5cm,
+    left   = 3cm,
+    right  = 3cm
+}
+
+% ── Encabezado y pie de página ────────────────────────────────────────────────
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\small Vehículos Aéreos no Tripulados}
+\lhead{\small Tarea \#1 -- Ensayo}
+\rfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ── Formato de secciones ──────────────────────────────────────────────────────
+\titleformat{\section}{\large\bfseries}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries}{}{0em}{}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{document}
+
+% ── Portada ───────────────────────────────────────────────────────────────────
+\begin{titlepage}
+    \centering
+    \vspace*{1cm}
+
+    \includegraphics[width=0.25\textwidth]{logo_tec.png}\hfill
+
+    {\LARGE \textbf{Instituto Tecnológico y de Estudios Superiores de Monterrey}}\\[0.5cm]
+    {\large Escuela de Ingeniería y Ciencias}\\[2cm]
+
+    \rule{\linewidth}{0.5mm}\\[0.4cm]
+    {\huge \bfseries Inspección de Infraestructura Eléctrica \\[0.3cm]
+    mediante Cuadrirotores Autónomos}\\[0.3cm]
+    \rule{\linewidth}{0.5mm}\\[1.5cm]
+
+    \begin{minipage}{0.45\textwidth}
+        \textbf{Alumno:}\\
+        Daniel Eduardo Hinojosa Alvarado\\
+        \texttt{A00838156}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.45\textwidth}
+        \raggedleft
+        \textbf{Módulo:}\\
+        Vehículos Aéreos no Tripulados\\[0.5em]
+        \textbf{Profesor:}\\
+        Dr. Herman Castañeda Cuevas
+    \end{minipage}
+
+    \vfill
+    {\large Tarea \#1 --- Ensayo}\\[0.3cm]
+    {\large Abril 2026}
+\end{titlepage}
+
+% ── Cuerpo del documento ──────────────────────────────────────────────────────
+\setstretch{1.5}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Introducción}
+
+La infraestructura eléctrica de potencia representa uno de los pilares fundamentales del
+funcionamiento de la sociedad moderna. Las líneas de transmisión, torres de alta tensión y
+subestaciones eléctricas cubren miles de kilómetros en terrenos de difícil acceso, y su
+mantenimiento preventivo es crítico para evitar apagones masivos, incendios forestales y
+pérdidas económicas cuantiosas. Tradicionalmente, la inspección de estos activos se llevaba a
+cabo mediante helicópteros tripulados o brigadas terrestres, métodos costosos, lentos y con
+riesgos elevados para el personal.
+
+En este contexto, los cuadrirotores autónomos han emergido como una solución eficaz y
+escalable para la inspección de infraestructura eléctrica. Su maniobrabilidad, bajo costo de
+operación y capacidad de integrar sensores especializados los posicionan como una herramienta
+transformadora en el sector energético.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Aplicación: Inspección Autónoma de Líneas de Transmisión}
+
+\subsection{Descripción de la tarea}
+
+La aplicación consiste en el despliegue de cuadrirotores equipados con cámaras de alta
+resolución, sensores térmicos (infrarrojo) y sensores LiDAR para realizar la inspección
+periódica de líneas de transmisión eléctrica de alta tensión. El sistema opera de la siguiente
+manera:
+
+\begin{enumerate}[leftmargin=*, label=\arabic*.]
+    \item \textbf{Planificación de trayectoria:} A partir de datos GIS o modelos 3D previos,
+          se genera una ruta de vuelo que sigue el tendido eléctrico manteniendo una distancia
+          de seguridad constante respecto a los conductores.
+
+    \item \textbf{Vuelo autónomo de inspección:} El cuadrirotor vuela a lo largo del tendido
+          a velocidad controlada (típicamente 5--15 m/s), capturando imágenes en el espectro
+          visible e infrarrojo de forma continua.
+
+    \item \textbf{Detección de anomalías:} Mediante algoritmos de visión por computadora y
+          aprendizaje profundo (redes convolucionales), el sistema identifica en tiempo real
+          defectos como aisladores dañados, conductores desgastados, puntos calientes por
+          conexiones flojas (\textit{hot spots}) y acumulación de vegetación.
+
+    \item \textbf{Reporte automático:} Los datos son georreferenciados y enviados a un sistema
+          de gestión centralizado, generando órdenes de mantenimiento priorizadas.
+\end{enumerate}
+
+Un ejemplo representativo es el sistema desarrollado por la empresa \textit{Percepto}, que
+despliega cuadrirotores DJI Matrice 300 RTK equipados con la cámara Zenmuse H20T
+(visible + infrarrojo + telémetro láser) para la inspección autónoma de redes eléctricas en
+Norteamérica y Europa. De manera similar, \textit{Skydio} ha desarrollado drones con
+seguimiento autónomo de estructuras para la empresa \textit{Consolidated Edison} en Nueva York.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Relevancia y Ventajas}
+
+La inspección con cuadrirotores ofrece ventajas significativas frente a los métodos
+convencionales, las cuales se resumen en la Tabla~\ref{tab:comparativa}.
+
+\begin{table}[h]
+    \centering
+    \caption{Comparativa entre métodos de inspección de líneas eléctricas}
+    \label{tab:comparativa}
+    \setstretch{1.2}
+    \begin{tabular}{@{}lccc@{}}
+        \toprule
+        \textbf{Criterio} & \textbf{Helicóptero} & \textbf{Brigada terrestre} & \textbf{Cuadrirotor} \\
+        \midrule
+        Costo por km    & Alto       & Medio      & Bajo \\
+        Velocidad       & Alta       & Baja       & Media--Alta \\
+        Riesgo personal & Alto       & Medio      & Mínimo \\
+        Resolución      & Media      & Alta       & Alta \\
+        Acceso a zonas difíciles & Bueno & Limitado & Excelente \\
+        Datos térmicos  & Sí (caro)  & No         & Sí \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Entre las ventajas más relevantes destacan:
+
+\begin{itemize}
+    \item \textbf{Seguridad:} Elimina la exposición del personal a campos electromagnéticos
+          intensos, trabajos en altura y zonas con fauna peligrosa.
+
+    \item \textbf{Frecuencia de inspección:} El bajo costo operativo permite aumentar la
+          periodicidad de las inspecciones de una vez al año a varias veces por mes,
+          incrementando la detección temprana de fallas.
+
+    \item \textbf{Cobertura en terrenos inaccesibles:} Ríos, montañas y áreas de vegetación
+          densa no representan obstáculos para un cuadrirotor.
+
+    \item \textbf{Datos multiespectrales:} La integración de cámaras termográficas permite
+          detectar puntos calientes invisibles al ojo humano antes de que produzcan fallas
+          catastróficas.
+
+    \item \textbf{Sostenibilidad:} Un cuadrirotor eléctrico emite cerca de diez veces menos
+          CO\textsubscript{2} por kilómetro inspeccionado que un helicóptero de combustión.
+\end{itemize}
+
+Según un estudio de \textit{McKinsey \& Company} (2020), la adopción de drones para inspección
+eléctrica puede reducir los costos de mantenimiento hasta en un 40\% y disminuir el tiempo de
+detección de fallas críticas en un 60\%, lo que se traduce directamente en mayor confiabilidad
+del suministro eléctrico.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Imagen Representativa}
+
+La Figura~\ref{fig:drone_inspeccion} ilustra un cuadrirotor DJI Matrice 300 RTK realizando
+la inspección de una torre de transmisión de alta tensión. El sistema integra cámara RGB,
+sensor infrarrojo y telémetro láser en una sola unidad gimbaled, lo que permite capturar
+datos multiespectrales en un único vuelo.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.75\textwidth]{drone_inspeccion.jpg}
+    \caption{Cuadrirotor DJI Matrice 300 RTK inspeccionando una torre de transmisión de alta tensión. La cámara Zenmuse H20T captura simultáneamente imágenes RGB e infrarrojas para detectar puntos calientes y defectos estructurales.}
+    \label{fig:drone_inspeccion}
+\end{figure}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Conclusiones}
+
+Los cuadrirotores autónomos representan una evolución disruptiva en la inspección y
+mantenimiento de infraestructura eléctrica. Su capacidad para operar en entornos peligrosos,
+combinada con sensores de alta precisión y algoritmos de inteligencia artificial, permite
+reducir costos, mejorar la seguridad del personal y aumentar la confiabilidad del suministro
+eléctrico. A medida que la autonomía de vuelo y las capacidades de procesamiento embebido
+continúan mejorando, es previsible que en los próximos años los cuadrirotores reemplacen de
+forma masiva los métodos tradicionales de inspección, convirtiéndose en un componente estándar
+de las operaciones de mantenimiento en empresas del sector energético a nivel mundial.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section*{Referencias}
+
+\begin{itemize}[leftmargin=*, label={[\arabic*]}]
+    \item H. C. Nguyen, S. Rezaee, y M. Hamza, ``Autonomous UAV inspection of power line
+          infrastructure using deep learning,'' \textit{IEEE Transactions on Industrial
+          Electronics}, vol. 69, no. 8, pp. 8464--8474, 2022.
+
+    \item Percepto, ``Autonomous drone inspection for utilities,''
+          \textit{Percepto.io}, 2023. [En línea]. Disponible en: \url{https://percepto.co}
+
+    \item DJI Enterprise, ``Matrice 300 RTK + Zenmuse H20T for power line inspection,''
+          2022. [En línea]. Disponible en: \url{https://enterprise.dji.com}
+
+    \item McKinsey \& Company, ``Drones: Reporting for work,'' \textit{McKinsey Digital},
+          2020.
+
+    \item Y. Liu \textit{et al.}, ``A review of UAV-based inspection methods for power
+          transmission lines,'' \textit{Energies}, vol. 16, no. 3, p. 1253, 2023.
+\end{itemize}
+
+\end{document}

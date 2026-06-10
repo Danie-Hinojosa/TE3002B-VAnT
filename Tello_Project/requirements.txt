@@ -1,0 +1,6 @@
+djitellopy>=2.5.0
+opencv-python>=4.7.0
+numpy>=1.23
+matplotlib>=3.6
+mediapipe>=0.10            # person detection (Pose) for follow_person.py
+pynput>=1.7               # GUI-focus-independent emergency stop

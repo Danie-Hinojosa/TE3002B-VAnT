@@ -1,0 +1,14 @@
+# entornos virtuales (pesados, regenerables con requirements.txt) — sin barra
+# para que también ignore el symlink Tello_Project/.venv
+.venv
+__pycache__/
+*.pyc
+
+# material del curso (slides del profesor — no republicar)
+Assets/
+
+# config local de herramientas
+.claude/
+
+# respaldos de video
+*_original.mp4

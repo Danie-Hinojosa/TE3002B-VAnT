@@ -1,0 +1,558 @@
+\documentclass[12pt, letterpaper]{article}
+
+% ── Paquetes ──────────────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{setspace}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{cite}
+\usepackage{float}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric}
+
+\geometry{
+    top    = 2.5cm,
+    bottom = 2.5cm,
+    left   = 3cm,
+    right  = 3cm
+}
+
+% ── Encabezado y pie de página ────────────────────────────────────────────────
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\small Vehículos Aéreos no Tripulados}
+\lhead{\small Proyecto del módulo}
+\rfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ── Formato de secciones ──────────────────────────────────────────────────────
+\titleformat{\section}{\large\bfseries}{}{0em}{}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries}{}{0em}{}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{document}
+
+% ── Portada ───────────────────────────────────────────────────────────────────
+\begin{titlepage}
+    \centering
+    \vspace*{1cm}
+
+    \includegraphics[width=0.25\textwidth]{logo_tec.png}\hfill
+
+    {\LARGE \textbf{Instituto Tecnológico y de Estudios Superiores de Monterrey}}\\[0.5cm]
+    {\large Escuela de Ingeniería y Ciencias}\\[2cm]
+
+    {\LARGE \bfseries Seguimiento Autónomo de una Persona mediante \\[0.3cm]
+    Visual Servoing Basado en Imagen (IBVS) \\[0.3cm]
+    con un Cuadrirotor Tello}\\[0.5cm]
+
+    \begin{minipage}{0.45\textwidth}
+        \textbf{Nombre:}\\
+        Daniel Eduardo Hinojosa Alvarado\\
+        \texttt{A00838156}
+    \end{minipage}
+    \hfill
+    \begin{minipage}{0.45\textwidth}
+        \raggedleft
+        \textbf{Módulo:}\\
+        Vehículos Aéreos no Tripulados\\[0.5em]
+        \textbf{Profesor:}\\
+        Dr. Herman Castañeda Cuevas
+    \end{minipage}
+
+    \vfill
+    {\large Proyecto del módulo --- Reporte final}\\[0.3cm]
+    {\large Junio 2026}
+\end{titlepage}
+
+% ── Cuerpo del documento ──────────────────────────────────────────────────────
+\setstretch{1.5}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Introducción}
+
+El control basado en visión permite que un vehículo aéreo no tripulado cierre su lazo de
+control directamente sobre la información de su cámara, sin requerir un sistema externo de
+posicionamiento. En particular, el \textit{visual servoing} basado en imagen (IBVS) define el
+error de control en el plano de la imagen: el dron no estima la pose tridimensional del
+objetivo, sino que regula un vector de características visuales hacia un valor deseado.
+
+En este proyecto se extiende el esquema IBVS de cámara virtual visto en clase ---donde el
+objetivo era un marcador ArUco estático--- hacia una característica \textbf{no vista en clase}:
+el seguimiento de una \textbf{persona en movimiento}, detectada mediante una red neuronal de
+estimación de pose humana (MediaPipe Pose). El cuadrirotor DJI Tello mantiene de forma autónoma
+una distancia de seguimiento de 1.5\,m respecto a una persona, centrándola en su campo visual
+mediante guiñada y altura, la busca activamente si sale del encuadre y obedece además un
+\textbf{gesto de apuntado}: al extender la persona un brazo hacia un lado, el dron orbita a su
+alrededor en la dirección señalada sin dejar de seguirla. Dado que el vehículo
+apunta hacia un ser humano y se aproxima a él, el diseño incorpora una capa de seguridad de
+múltiples bloqueos independientes que se describe en detalle en este reporte.
+
+El proyecto corresponde a la opción 6 del enunciado: \textit{Visual servoing (IBVS dinámico),
+atendiendo alguna característica no vista en clase}, y satisface los dos criterios generales:
+el cuadrirotor ejecuta una trayectoria con una aplicación concreta (seguimiento de personas,
+con usos en filmación autónoma, asistencia y monitoreo) y emplea un sensor ---la cámara
+frontal--- para la toma de decisiones en tiempo real.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Descripción del Proyecto y Alcance}
+
+\subsection{Descripción de la tarea}
+
+La tarea del cuadrirotor es la siguiente: tras un despegue verificado por una lista de
+seguridad, el dron detecta a una persona con su cámara frontal, extrae cuatro puntos
+anatómicos del torso (hombros y caderas), construye con ellos un vector de características
+IBVS y ejecuta una ley de control PD que:
+
+\begin{enumerate}[leftmargin=*, label=\arabic*.]
+    \item \textbf{Centra} a la persona horizontalmente mediante velocidad de guiñada.
+    \item \textbf{Mantiene} la altura relativa mediante velocidad vertical.
+    \item \textbf{Regula la distancia} de seguimiento a 1.5\,m mediante velocidad
+          frontal, acercándose si la persona se aleja y retrocediendo si se aproxima.
+    \item \textbf{Busca} a la persona girando hacia el lado por el que salió del encuadre
+          si se pierde la detección, y aterriza de forma controlada si no la reencuentra.
+    \item \textbf{Obedece un gesto de apuntado}: si la persona extiende un brazo hacia un
+          lado a la altura del hombro y lo sostiene, el dron se desplaza lateralmente en la
+          dirección señalada; como la guiñada lo mantiene centrado en la persona, el
+          movimiento resultante es una \textit{órbita} a su alrededor que termina al bajar
+          el brazo.
+\end{enumerate}
+
+La Figura~\ref{fig:diagrama} muestra el diagrama de bloques de la tarea: el lazo se cierra a
+20\,Hz sobre el flujo de video de la cámara, y todas las órdenes de velocidad pasan por una
+capa de seguridad antes de enviarse al dron.
+
+\begin{figure}[H]
+    \centering
+    \begin{tikzpicture}[
+        font=\small,
+        node distance=0.55cm and 0.9cm,
+        box/.style={draw, rounded corners=2pt, align=center, minimum height=0.9cm,
+                    inner xsep=6pt, inner ysep=4pt},
+        safe/.style={box, fill=red!8},
+        arr/.style={-{Stealth[length=2.5mm]}, thick}
+    ]
+        \node[box, fill=blue!8]  (cam)  {Cámara Tello\\ 960$\times$720 @ 20\,Hz};
+        \node[box, right=of cam] (pose) {MediaPipe Pose\\ (33 puntos)};
+        \node[box, right=of pose] (feat) {Extracción\\ $\varphi = [\varphi_x, \varphi_y, \varphi_z, \varphi_\psi]$};
+        \node[safe, below=of feat] (gates) {Compuertas de seguridad\\ (aspecto, banda $\varepsilon$, piso $D_{\min}$)};
+        \node[box, left=of gates]  (pd)   {Control PD\\ $u = K_p e + K_d \dot e$};
+        \node[safe, left=of pd]    (lim)  {Límites asimétricos\\ y saturación};
+        \node[box, fill=blue!8, below=of lim] (tello) {Tello EDU\\ \texttt{send\_rc\_control}};
+        \node[safe, right=of tello] (wd) {Watchdog + paro de\\ emergencia (tecla \texttt{e})};
+
+        \draw[arr] (cam) -- (pose);
+        \draw[arr] (pose) -- (feat);
+        \draw[arr] (feat) -- (gates);
+        \draw[arr] (gates) -- (pd);
+        \draw[arr] (pd) -- (lim);
+        \draw[arr] (lim) -- (tello);
+        \draw[arr] (wd) -- (tello);
+        \draw[arr, dashed] (tello.west) -- ++(-0.7,0) |- node[pos=0.25, rotate=90, above, font=\footnotesize]{video} (cam.west);
+    \end{tikzpicture}
+    \caption{Diagrama de bloques de la tarea. El lazo IBVS se cierra sobre la imagen; las
+    etapas en rojo son bloqueos de seguridad independientes de la ley de control.}
+    \label{fig:diagrama}
+\end{figure}
+
+\subsection{Alcance}
+
+El alcance del proyecto comprende: (i) la formulación del vector de características IBVS
+sobre puntos anatómicos en lugar de esquinas de un marcador; (ii) la implementación completa
+en Python sobre el Tello EDU usando \texttt{djitellopy} y la API de tareas de MediaPipe;
+(iii) una metodología de calibración por sujeto; (iv) una capa de seguridad obligatoria
+auditada (el dron se aproxima a un humano); (v) una interfaz humano--dron por gesto de
+apuntado (órbita comandada); y (vi) la validación experimental en vuelo con registro de
+datos. Queda fuera del alcance el control del ángulo de balanceo de la cámara
+(el Tello no tiene gimbal) y el seguimiento simultáneo de múltiples personas.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Marco Teórico}
+
+\subsection{Esquema IBVS de cámara virtual}
+
+Siguiendo el esquema visto en clase, se define un vector de características en la imagen
+$\varphi = [\varphi_x,\ \varphi_y,\ \varphi_z,\ \varphi_\psi]^\top$ y un valor deseado
+$\varphi_d = [0,\ 0,\ 1,\ 0]^\top$, de modo que el error $e = \varphi_d - \varphi$ se anula
+cuando el objetivo está centrado y a la distancia deseada. La profundidad se codifica con el
+momento central de segundo orden del conjunto de puntos: sea $(u_i, n_i)$ la posición de cada
+punto en coordenadas centradas de imagen y $(u_g, n_g)$ su centroide,
+\begin{equation}
+    \varepsilon = \mu_{20} + \mu_{02} = \sum_i (u_i - u_g)^2 + \sum_i (n_i - n_g)^2,
+    \qquad
+    \varphi_z = \sqrt{\frac{\varepsilon_d}{\varepsilon}},
+    \label{eq:phiz}
+\end{equation}
+donde $\varepsilon_d$ es el valor de $\varepsilon$ medido a la distancia deseada
+(calibración). Como el tamaño aparente decrece con la distancia, $\varphi_z > 1$ indica que el
+objetivo está más lejos que la referencia. Las componentes laterales se normalizan con la
+profundidad y la distancia focal $f$ (en píxeles):
+\begin{equation}
+    \varphi_x = \varphi_z\,\frac{u_g}{f}, \qquad
+    \varphi_y = \varphi_z\,\frac{n_g}{f}.
+    \label{eq:phixy}
+\end{equation}
+
+\subsection{Adaptación a una persona: puntos del torso}
+
+En lugar de las cuatro esquinas de un marcador, se emplean los cuatro puntos del torso que
+entrega MediaPipe Pose: hombro izquierdo y derecho (índices 11, 12) y cadera izquierda y
+derecha (índices 23, 24). El torso es la región más rígida y estable del cuerpo durante la
+marcha; las extremidades, en cambio, oscilan y contaminarían los momentos. La componente
+$\varphi_\psi$ (inclinación del torso en el plano de la imagen) \textbf{no se controla}
+($\varphi_\psi \equiv 0$), pues durante la marcha es ruido de la zancada y no información de
+orientación útil.
+
+La asignación de canales difiere del caso del marcador estático: el desplazamiento horizontal
+$\varphi_x$ se corrige con \textbf{guiñada} (en lugar de velocidad lateral), lo que mantiene a
+la persona de frente a la cámara y permite seguir trayectorias curvas; la velocidad lateral se
+mantiene en cero. La Tabla~\ref{tab:canales} resume la asignación.
+
+\begin{table}[H]
+    \centering
+    \caption{Asignación de características a canales de velocidad del Tello}
+    \label{tab:canales}
+    \setstretch{1.2}
+    \begin{tabular}{@{}llll@{}}
+        \toprule
+        \textbf{Característica} & \textbf{Significado} & \textbf{Canal} & \textbf{Efecto} \\
+        \midrule
+        $\varphi_x$ & desplazamiento horizontal & guiñada ($\omega_z$) & centra a la persona \\
+        $\varphi_y$ & desplazamiento vertical   & vertical ($v_z$)     & mantiene altura relativa \\
+        $\varphi_z$ & tamaño aparente (distancia) & frontal ($v_x$)    & regula la distancia \\
+        $\varphi_\psi$ & inclinación del torso  & --- (no controlado)  & ruido de marcha \\
+        gesto de apuntado & brazo extendido lateral & lateral ($v_y$) & órbita comandada \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Ley de control}
+
+Sobre el error $e = \varphi_d - \varphi$ se aplica un control PD desacoplado por canal:
+\begin{equation}
+    u_i = K_{p,i}\, e_i + K_{d,i}\, \dot e_i, \qquad i \in \{x, y, z\},
+    \label{eq:pd}
+\end{equation}
+con la derivada aproximada por diferencias finitas y saturación a los límites del comando
+\texttt{rc} del Tello ($\pm 100$). El lazo interno de actitud lo cierra el firmware del
+vehículo; el control diseñado actúa como lazo externo de velocidad, consistente con el modelo
+en cascada estudiado en el módulo.
+
+\subsection{Estimación absoluta de distancia (independiente de $\varphi_z$)}
+
+Como redundancia de seguridad se estima la distancia absoluta con el modelo de cámara
+\textit{pinhole} sobre el ancho de hombros:
+\begin{equation}
+    \hat d = \frac{f \cdot W_{\text{hombros}}}{w_{\text{px}}},
+    \label{eq:range}
+\end{equation}
+con $W_{\text{hombros}} = 0.327$\,m (medido para el sujeto de calibración) y $w_{\text{px}}$
+el ancho de hombros en píxeles. Esta estimación alimenta el piso de distancia $D_{\min}$ y se
+corrige por oblicuidad: si la persona gira, el ancho aparente se acorta e inflaría $\hat d$
+(dirección peligrosa); la corrección la sesga hacia valores cortos (conservadores).
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Desarrollo}
+
+\subsection{Plataforma y arquitectura de software}
+
+Se utilizó un DJI Tello EDU comandado por \texttt{djitellopy} (UDP) desde una laptop con
+Python~3.12; la inferencia de pose corre en CPU con la API de tareas de MediaPipe
+(\texttt{PoseLandmarker}, modo VIDEO, modelo \textit{lite}). El sistema se organizó en módulos
+con responsabilidades separadas (Tabla~\ref{tab:modulos}); la ley de control y las compuertas
+de seguridad viven en un módulo compartido que es ejercitado \textit{idéntico} tanto por la
+prueba en tierra (hélices retiradas) como por el vuelo real, de modo que la prueba en tierra
+valida exactamente la lógica que volará.
+
+\begin{table}[H]
+    \centering
+    \caption{Módulos del sistema}
+    \label{tab:modulos}
+    \setstretch{1.2}
+    \begin{tabular}{@{}ll@{}}
+        \toprule
+        \textbf{Módulo} & \textbf{Responsabilidad} \\
+        \midrule
+        \texttt{config.py}           & parámetros centralizados (ganancias, límites, seguridad) \\
+        \texttt{pose\_detector.py}   & inferencia MediaPipe y selección de la persona principal \\
+        \texttt{pose\_features.py}   & puntos del torso $\to$ $\varphi$, $\hat d$, aspecto \\
+        \texttt{control\_person.py}  & ley PD + compuertas de seguridad (compartido) \\
+        \texttt{calibrate\_person.py}& calibración de $\varepsilon_d$ por sujeto (sin vuelo) \\
+        \texttt{person\_test.py}     & prueba en tierra, hélices retiradas (sin vuelo) \\
+        \texttt{follow\_person.py}   & vuelo real: lazo a 20\,Hz, watchdog, registro CSV \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Capa de seguridad}
+
+El riesgo crítico identificado en la revisión de diseño es el siguiente: si la persona
+\textbf{gira de costado}, el ancho de hombros colapsa, $\varepsilon$ cae, $\varphi_z$ lee
+``demasiado lejos'' y el control aceleraría \textit{hacia} la persona. Contra éste y otros
+modos de falla se implementaron bloqueos independientes de la ley de control
+(Tabla~\ref{tab:seguridad}), todos verificados con pruebas unitarias y una prueba en tierra
+con hélices retiradas antes del primer vuelo.
+
+\begin{table}[H]
+    \centering
+    \caption{Bloqueos de seguridad (independientes del control PD)}
+    \label{tab:seguridad}
+    \setstretch{1.15}
+    \small
+    \begin{tabular}{@{}p{4.6cm}p{8.6cm}@{}}
+        \toprule
+        \textbf{Bloqueo} & \textbf{Función} \\
+        \midrule
+        Piso duro $D_{\min} = 1.0$\,m & dentro de $D_{\min}$ jamás se comanda avance; usa $\hat d$ (Ec.~\ref{eq:range}), independiente de $\varphi_z$ \\
+        Límite frontal asimétrico & avance acotado a 22\,cm/s y atenuado a 0 entre 1.0--1.5\,m; el retroceso conserva velocidad completa \\
+        Compuerta de aspecto & si hombros/torso $< 0.50$ (persona de costado) el cuadro se rechaza: anula el riesgo crítico \\
+        Banda de validez de $\varepsilon$ & tamaños de torso inverosímiles se rechazan \textit{antes} del filtro pasabajas \\
+        Pérdida de detección & frenado activo $\to$ hover $\to$ búsqueda $\to$ retirada y aterrizaje \\
+        Guarda de video congelado & cuadro sin refrescar $>0.3$\,s $\Rightarrow$ se trata como no-detección (no se controla sobre una imagen congelada) \\
+        Watchdog independiente & hilo aparte: si el lazo se cuelga, neutraliza, aterriza y, en última instancia, corta motores \\
+        Hombre-muerto (\texttt{pynput}) & tecla \texttt{e} corta motores de inmediato sin pasar por el lazo; requisito duro para despegar \\
+        Límites de sesión & batería mínima, tiempo máximo de vuelo, ventana de altura, frecuencia mínima del lazo \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Adicionalmente se realizó una auditoría adversarial del código previa al vuelo que encontró
+seis defectos de seguridad (p.\,ej., el watchdog interpretaba el despegue bloqueante como un
+cuelgue del lazo y habría cortado motores en cada despegue); los seis se corrigieron y
+verificaron antes de volar.
+
+\subsection{Calibración}
+
+La calibración se realiza por sujeto y sin volar: la persona se coloca a una distancia
+conocida (2.0\,m, medida con cinta) frente al dron en tierra y el script registra
+$\varepsilon$ durante varios segundos ($\varepsilon = 61\,380$, desviación estándar 2.2\,\%).
+La referencia para la distancia de seguimiento $D = 1.5$\,m se obtiene con la ley cuadrática
+de la Ec.~\eqref{eq:phiz}:
+\begin{equation}
+    \varepsilon_d = \varepsilon_{2.0\,\text{m}} \left(\frac{2.0}{1.5}\right)^2 \approx 109\,120.
+\end{equation}
+El mismo procedimiento fija el ancho real de hombros ($0.327$\,m) de modo que $\hat d$ lea la
+distancia verdadera en pose frontal, y el aspecto nominal hombros/torso ($0.70$) usado por la
+corrección de oblicuidad.
+
+\subsection{Búsqueda activa al perder a la persona}
+
+Si la persona sale del encuadre (video fresco pero sin detección), el sistema ejecuta una
+máquina de estados: \textbf{frenado} activo de 0.3\,s para anular la inercia de avance
+$\to$ \textbf{hover} breve de 0.6\,s (ignora parpadeos de detección) $\to$ \textbf{búsqueda}
+girando en guiñada a 25\,°/s \textit{hacia el lado por el que salió} (signo del último
+$\varphi_x$) $\to$ si no reaparece en 4\,s, \textbf{retirada y aterrizaje}. La búsqueda es
+exclusivamente de guiñada ---sin traslación---, de modo que el dron nunca avanza sin ver. Si
+el video se congela (caso distinto: el dron está ciego), no se busca: se mantiene hover hasta
+4\,s y se aborta si el flujo no se recupera.
+
+\subsection{Comando por gesto: órbita apuntada}
+
+Como interacción humano--dron se añadió un \textbf{gesto de apuntado} que aprovecha el canal
+lateral $v_y$, hasta entonces fijo en cero. La detección del gesto usa los puntos de brazo de
+MediaPipe (hombro--codo--muñeca): un brazo ``apunta'' cuando la muñeca rebasa horizontalmente
+a su hombro en al menos $0.6\times$ el ancho de hombros (brazo \textit{extendido}) y se
+mantiene dentro de $0.45\times$ la altura del torso respecto al hombro (brazo
+\textit{nivelado}). El sentido del desplazamiento es el del brazo en la imagen, lo que
+resuelve de forma natural el espejo entre personas encaradas: si la persona apunta a su
+derecha, el dron se desplaza hacia la derecha de la persona. Mientras el gesto está activo,
+la guiñada continúa centrando a la persona, por lo que la composición desplazamiento lateral
+$+$ guiñada produce una \textit{órbita} alrededor del sujeto que conserva la distancia de
+seguimiento; al bajar el brazo la órbita se detiene de inmediato.
+
+El gesto está protegido por sus propias salvaguardas: (i) debe \textit{sostenerse} durante 8
+cuadros consecutivos ($\sim$0.4\,s) en la misma dirección antes de activarse, de modo que el
+braceo natural de la marcha ---con los brazos colgando--- no puede dispararlo; (ii) la pose
+en ``T'' (ambos brazos extendidos) es ambigua y no comanda nada; (iii) el desplazamiento
+lateral queda \textbf{bloqueado dentro del piso} $D_{\min}$; y (iv) la pérdida de detección
+cancela el gesto, que debe reconfirmarse. Un hallazgo experimental relevante: el modelo de
+pose reporta la \textit{visibilidad} de las muñecas muy por debajo de la del torso, por lo
+que el umbral de confianza del gesto debió separarse del umbral del torso (0.3 frente a 0.5);
+con el umbral original el gesto se descartaba silenciosamente en vuelo. Para depurarlo, el
+HUD dibuja cada brazo con un código de color que replica exactamente la prueba geométrica del
+controlador: brazo apuntando en amarillo, brazo en reposo en gris (rastreado pero ignorado) y
+muñeca de baja confianza en rojo.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Resultados}
+
+Se realizaron siete vuelos de prueba con registro CSV a 20\,Hz (tiempo, características,
+comandos, distancia, telemetría). La Tabla~\ref{tab:vuelos} resume las métricas por vuelo.
+
+\begin{table}[H]
+    \centering
+    \caption{Resumen de vuelos experimentales (registro a 20\,Hz)}
+    \label{tab:vuelos}
+    \setstretch{1.2}
+    \small
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        \textbf{Vuelo} & \textbf{Dur. (s)} & \textbf{Detección} & \textbf{Lazo (Hz)} &
+        $|\varphi_x|$ \textbf{med.} & $|\varphi_z - 1|$ \textbf{med.} & $\hat d$ \textbf{med. (m)} \\
+        \midrule
+        1 & 101 & 97\,\% & 19.9 & 0.039 & 0.29 & 3.15 \\
+        2 &  53 & 99\,\% & 19.9 & 0.108 & 0.77 & 2.58 \\
+        3 &  26 & 89\,\% & 19.9 & 0.082 & 0.39 & 2.02 \\
+        4 &  34 & 89\,\% & 19.9 & 0.058 & 0.39 & 2.05 \\
+        5 &  51 & 96\,\% & 19.9 & 0.047 & 0.47 & 2.16 \\
+        6 &  21 & 75\,\% & 19.9 & 0.054 & 0.59 & 2.10 \\
+        7 &  25 & 62\,\% & 19.9 & 0.113 & 0.43 & 1.98 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Discusión}
+
+\textbf{Desempeño del lazo.} El lazo sostuvo 19.9\,Hz en todos los vuelos (la inferencia de
+pose en CPU es el cuello de botella, $\sim$35\,ms/cuadro) con tasas de detección de hasta
+99\,\%. El error de centrado $|\varphi_x|$ se mantuvo con mediana de 0.04--0.11 (la persona
+permanece esencialmente centrada incluso caminando). La Figura~\ref{fig:lazo} muestra la
+respuesta en lazo cerrado del vuelo~5 (51\,s siguiendo a la persona en movimiento): las
+características laterales $\varphi_x$ y $\varphi_y$ se regulan alrededor de cero, mientras
+que $\varphi_z$ desciende hacia su referencia ($\varphi_z = 1$) conforme el dron cierra la
+distancia; en el panel inferior se aprecia cómo los comandos responden continuamente al
+movimiento del sujeto, con el avance $v_x$ acotado por el límite de seguridad de 22\,cm/s.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{fig_lazo.pdf}
+    \caption{Respuesta en lazo cerrado durante el vuelo 5 (post-sintonización). Arriba: el
+    vector de características converge hacia $\varphi_d = [0, 0, 1]$ (líneas punteadas)
+    mientras la persona camina. Abajo: comandos de velocidad enviados al Tello. Los huecos
+    corresponden a cuadros rechazados por las compuertas de seguridad.}
+    \label{fig:lazo}
+\end{figure}
+
+\textbf{Sintonización a partir de los registros.} Los dos primeros vuelos mostraron un
+seguimiento lento: $\varphi_x \approx 0.12$ y $\varphi_y \approx 0.27$ no convergían (ganancia
+proporcional insuficiente) y $\varphi_z$ permanecía en $\sim$1.7 (el límite frontal de
+15\,cm/s impedía cerrar la distancia). Con base en este análisis se duplicaron las ganancias
+de guiñada y altura ($K_p = [45, 45, 28]$, $K_d = [8, 8, 5]$), se elevó el límite frontal a
+22\,cm/s y se relajó la compuerta de aspecto de 0.60 a 0.50 (en movimiento el aspecto ronda
+0.62 y la compuerta original rechazaba el 18\,\% de los cuadros, causando un avance
+entrecortado). Tras la sintonización el seguimiento fue notablemente más ágil, manteniendo la
+mediana de $\hat d$ en torno a 2.0--2.2\,m durante trayectorias dinámicas. La
+Figura~\ref{fig:sintonia} compara el error de profundidad $e_z$ entre un vuelo con las
+ganancias iniciales y uno sintonizado: con las ganancias originales el error vuelve a crecer
+(el dron no alcanza a la persona que se aleja), mientras que tras la sintonización desciende
+y se mantiene acotado. La Figura~\ref{fig:vuelos} resume las métricas por vuelo: el error
+vertical mediano $|e_y|$ cae de 0.24 a 0.18 tras la sintonización (vuelos 3--7), y la caída
+de detección de los vuelos 6--7 corresponde a los congelamientos de video que se discuten a
+continuación.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{fig_sintonia.pdf}
+    \caption{Error de profundidad $e_z = \varphi_z - 1$ con las ganancias iniciales (vuelo 2)
+    y tras la sintonización basada en registros (vuelo 5).}
+    \label{fig:sintonia}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{fig_vuelos.pdf}
+    \caption{Métricas por vuelo. Izquierda: porcentaje de cuadros con detección y con
+    comando de control activo. Derecha: medianas de los errores por eje; la línea punteada
+    marca la sintonización de ganancias entre los vuelos 2 y 3.}
+    \label{fig:vuelos}
+\end{figure}
+
+\textbf{Comando por gesto.} El gesto de órbita se verificó primero en tierra (hélices
+retiradas): al extender el brazo, el HUD mostró la detección cruda del gesto, la confirmación
+tras el sostenimiento de 0.4\,s y el comando lateral resultante ($v_y = 18$\,cm/s con la
+razón \texttt{ok+pt:R}), volviendo a cero al instante de bajar el brazo y sin disparos falsos
+al caminar. En vuelo, tras separar el umbral de visibilidad de las muñecas del umbral del
+torso, el dron ejecutó la órbita comandada manteniendo a la persona centrada y la distancia
+de seguimiento. También se añadió un ascenso posterior al despegue hasta 1.5\,m de altura
+(verificado con el sensor de altura del Tello y acotado en tiempo): el despegue de fábrica
+estabiliza a $\sim$0.7\,m, altura a la que el torso y los brazos de un adulto de pie no caben
+en el encuadre y el seguimiento abortaba por ``persona perdida'' inmediata.
+
+\textbf{Robustez del enlace de video.} En los vuelos 6 y 7 la tasa de detección cayó (62--75\,\%)
+por congelamientos del flujo H.264 sobre WiFi de 2.4\,GHz congestionado. Las guardas de video
+congelado funcionaron según lo diseñado: el dron pasó a hover en lugar de controlar sobre una
+imagen detenida. Como mitigación se limitó la tasa de bits del video a 2\,Mbps.
+
+\textbf{Seguridad.} En ningún vuelo el dron rebasó el piso $D_{\min}$
+(Figura~\ref{fig:distancia}: el rango estimado se mantiene siempre por encima de la zona
+prohibida); la compuerta de aspecto rechazó correctamente las poses de costado (visible en
+los registros como \texttt{gate:sideways} con $\hat d$ inflada, exactamente el caso
+peligroso que motiva la compuerta); y las pérdidas de detección terminaron en hover o en la
+secuencia de búsqueda, nunca en avance ciego.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{fig_distancia.pdf}
+    \caption{Regulación de distancia durante el vuelo 5. El rango estimado $\hat d$
+    (independiente de $\varphi_z$) nunca penetra el piso de seguridad $D_{\min} = 1.0$\,m
+    (zona roja), dentro del cual el avance está prohibido por diseño.}
+    \label{fig:distancia}
+\end{figure}
+
+\subsection{Video demostrativo}
+
+El video con los datos del estudiante, el código en ejecución y el cuadrirotor realizando la
+tarea está disponible en el siguiente vínculo público:
+
+\begin{center}
+    \fbox{\parbox{0.85\textwidth}{\centering\vspace{0.5em}
+    \textbf{[PENDIENTE: pegar aquí el vínculo público al video]}\\
+    \url{https://...}
+    \vspace{0.5em}}}
+\end{center}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Conclusiones Individuales}
+
+\textbf{Daniel Eduardo Hinojosa Alvarado.}
+Este proyecto me permitió integrar de extremo a extremo lo aprendido en el módulo: partí del
+esquema IBVS de cámara virtual visto en clase y lo extendí a un objetivo dinámico y deformable
+---una persona---, lo que obligó a repensar qué puntos usar (el torso en lugar de esquinas de
+un marcador), qué característica no controlar ($\varphi_\psi$ es ruido de marcha) y cómo
+reasignar los canales (guiñada en lugar de velocidad lateral para el centrado; el canal
+lateral liberado terminó habilitando la órbita comandada por gesto). La lección más
+valiosa, sin embargo, no fue la de control sino la de ingeniería de sistemas: cuando el
+objetivo del lazo es un ser humano, la ley de control es la parte fácil; lo difícil es el
+conjunto de bloqueos de seguridad independientes que deben sobrevivir a fallas del sensor, del
+enlace de video y del propio software. La auditoría previa al vuelo encontró defectos que
+habrían estrellado el dron en el primer despegue, y la metodología de probar la lógica de
+vuelo exacta en tierra (hélices retiradas) resultó indispensable. Finalmente, la sintonización
+basada en los registros de vuelo ---y no en prueba y error a ciegas--- convirtió un
+seguimiento lento en uno ágil con dos iteraciones. Considero que el sistema cumple la tarea
+propuesta y que la metodología (calibrar $\to$ probar en tierra $\to$ volar $\to$ analizar
+registros $\to$ iterar) es directamente trasladable a aplicaciones reales de robótica aérea.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section*{Referencias}
+
+\begin{itemize}[leftmargin=*, label={[\arabic*]}]
+    \item H. Castañeda Cuevas, ``Quadrotor visual servoing,'' notas del módulo de Vehículos
+          Aéreos no Tripulados, Tecnológico de Monterrey, 2026.
+
+    \item F. Chaumette y S. Hutchinson, ``Visual servo control. I. Basic approaches,''
+          \textit{IEEE Robotics \& Automation Magazine}, vol. 13, no. 4, pp. 82--90, 2006.
+
+    \item C. Lugaresi \textit{et al.}, ``MediaPipe: A framework for building perception
+          pipelines,'' \textit{arXiv:1906.08172}, 2019.
+
+    \item Google AI Edge, ``Pose Landmarker task guide,'' 2024. [En línea]. Disponible en:
+          \url{https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker}
+
+    \item D. F. Escobar, ``DJITelloPy: DJI Tello drone python interface,'' 2023. [En línea].
+          Disponible en: \url{https://github.com/damiafuentes/DJITelloPy}
+
+    \item Ryze Robotics, ``Tello SDK 2.0 user guide,'' 2018. [En línea]. Disponible en:
+          \url{https://www.ryzerobotics.com}
+\end{itemize}
+
+\end{document}
