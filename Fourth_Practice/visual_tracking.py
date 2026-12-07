@@ -6,14 +6,18 @@
 from djitellopy import Tello
 import cv2
 import numpy as np
+import json
+import os
 import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-# HSV range for green detection (from practice document)
-LOWER = np.array([50, 100, 100])
-UPPER = np.array([70, 255, 255])
+# HSV range for blue detection (OpenCV H is 0-179: blue ~100-130).
+# S >= 130 rejects jeans, sky and bluish-white walls; lower it if a dim
+# screen drops out far away.
+LOWER = np.array([100, 130, 70])
+UPPER = np.array([130, 255, 255])
 
 FRAME_W, FRAME_H = 480, 360
 CX_REF = FRAME_W // 2   # 240, horizontal center of the frame
@@ -22,8 +26,49 @@ CY_REF = FRAME_H // 2   # 180, vertical center of the frame
 # PD controller gains (from practice document)
 Kp_yaw = 0.4
 Kd_yaw = 0.2
-Kp_z = 0.3
+Kp_z = 0.4
 Kd_z = 0.1
+
+# Forward/backward (distance) PD gains + target apparent size
+# Follows you when you move away/closer using the object's apparent size.
+Kp_fb = 60
+Kd_fb = 20
+AREA_REF = 14000       # target bounding-box area in px; tune with the 'area=' print
+FB_DEADBAND = 0.15     # relative area error below this -> no fb movement (anti-creep)
+FB_LIMIT = 30          # max forward/backward speed (20 saturated 65% of a flight)
+UD_LIMIT = 35          # max up/down speed (20 let a fast-raised target exit the top)
+
+# Detection robustness
+MIN_AREA = 500                      # ignore blobs smaller than this (anti-noise)
+KERNEL = np.ones((5, 5), np.uint8)  # for morphological clean-up
+
+# Tracking robustness
+MIN_SOLIDITY = 0.75      # to ACQUIRE: contour area / hull area (phone/card ~0.9-1.0)
+MIN_SOLIDITY_LOCKED = 0.5  # once locked the position gate protects us; motion blur /
+                           # a finger over the screen drops solidity to ~0.75-0.8
+MAX_JUMP_PX = 150        # while locked, ignore blobs farther than this from the target
+JUMP_GROW_PX = 10        # ...widened by this per lost frame (target keeps moving)
+SMOOTH_ALPHA = 0.5       # EMA on cx, cy, area (1.0 = no smoothing)
+LOST_HOLD_FRAMES = 12    # dropout up to ~0.6 s: keep turning/climbing as before
+LOST_RESET_FRAMES = 40   # lost ~2 s: drop the lock and accept any blob again
+YAW_DEADBAND_PX = 20     # no yaw correction inside this band (avoids jitter)
+Z_DEADBAND_PX = 20
+MIN_RC = 15              # the Tello barely reacts to |rc| < ~15
+LOG_PATH = "tracking_log.csv"
+
+# HSV range / AREA_REF calibrated with color_detection.py ("Guardar")
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hsv_config.json")
+if os.path.exists(CONFIG_PATH):
+    with open(CONFIG_PATH) as f:
+        _cfg = json.load(f)
+    LOWER = np.array([_cfg["h_min"], _cfg["s_min"], _cfg["v_min"]])
+    UPPER = np.array([_cfg["h_max"], _cfg["s_max"], _cfg["v_max"]])
+    AREA_REF = int(_cfg.get("area_ref", AREA_REF))
+    MIN_SOLIDITY = float(_cfg.get("min_solidity", MIN_SOLIDITY))
+    print(f"Loaded {CONFIG_PATH}: LOWER={LOWER.tolist()} UPPER={UPPER.tolist()} "
+          f"AREA_REF={AREA_REF} MIN_SOLIDITY={MIN_SOLIDITY}")
+else:
+    print(f"No {CONFIG_PATH}; using default blue range")
 
 BATTERY_THRESHOLD = 20
 
@@ -102,12 +147,65 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def pick_target(contours, lock, lost_frames=0, last_area=None):
+    """Best blob: big, compact (solidity) and, if locked, close to the
+    last target position, so a bigger same-color thing in the background
+    can't steal the track."""
+    best, best_score = None, -1.0
+    min_sol = MIN_SOLIDITY if lock is None else MIN_SOLIDITY_LOCKED
+    max_jump = MAX_JUMP_PX + JUMP_GROW_PX * lost_frames
+    for c in contours:
+        a = cv2.contourArea(c)
+        if a < MIN_AREA:
+            continue
+        hull_a = cv2.contourArea(cv2.convexHull(c))
+        solidity = a / hull_a if hull_a > 0 else 0.0
+        if solidity < min_sol:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        cx, cy = x + w / 2.0, y + h / 2.0
+        if lock is not None:
+            d = float(np.hypot(cx - lock[0], cy - lock[1]))
+            if d > max_jump:
+                continue
+            # Re-acquiring after a dropout: size must be plausible (a 800 px
+            # blob right after losing a 14000 px target is something else)
+            if lost_frames > 0 and last_area and not (0.2 * last_area <= w * h <= 5 * last_area):
+                continue
+            score = a / (1.0 + d / 50.0)
+        else:
+            score = a
+        if score > best_score:
+            best, best_score = (x, y, w, h, solidity), score
+    return best
+
+
+def shape_cmd(cmd, error, deadband):
+    """Deadband + minimum effective command (the Tello ignores tiny rc)."""
+    if abs(error) <= deadband:
+        return 0
+    if cmd * error > 0 and abs(cmd) < MIN_RC:
+        return int(np.sign(cmd) * MIN_RC)
+    return int(cmd)
+
+
 def control_loop():
     period = 1.0 / TARGET_FPS
     global latest_jpeg
 
     prev_error_yaw = 0
     prev_error_z = 0
+    prev_error_fb = 0
+
+    lock = None            # last smoothed target center (cx, cy)
+    s_cx = s_cy = s_area = None
+    lost_frames = LOST_RESET_FRAMES + 1
+    last_cmd = (0, 0, 0, 0)
+    t0 = time.time()
+    n = 0
+
+    log = open(LOG_PATH, "w")
+    log.write("t,status,cx,cy,area,solidity,lost_frames,mask_max,fb,ud,yaw\n")
 
     # Initial hovering
     tl_drone.takeoff()
@@ -125,46 +223,98 @@ def control_loop():
 
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         mask = cv2.inRange(hsv, LOWER, UPPER)
-        contours, _ = cv2.findContours(mask, cv2.RETR_TREE,
+        # Clean the mask: OPEN removes speckle noise, CLOSE fills glare holes
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, KERNEL, iterations=1)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, KERNEL, iterations=2)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
                                        cv2.CHAIN_APPROX_SIMPLE)
 
-        if contours:
-            largest = max(contours, key=cv2.contourArea)
-            x, y, w, h = cv2.boundingRect(largest)
-            cx = x + w // 2
-            cy = y + h // 2
-            area = w * h
+        target = pick_target(contours, lock, lost_frames, s_area)
+        # Diagnostics: biggest blob in the mask even if rejected
+        # (0 -> color/light problem; >0 while LOST -> filter rejected it)
+        mask_max = max((cv2.contourArea(c) for c in contours), default=0.0)
+        solidity = 0.0
+        if target is not None:
+            x, y, w, h, solidity = target
+            raw_cx, raw_cy, raw_area = x + w / 2.0, y + h / 2.0, float(w * h)
 
-            object_region = hsv[y:y+h, x:x+w]
-            avg_color_rgb = cv2.mean(object_region)[:3]
-            print(f"RGB color: R={avg_color_rgb[2]:.2f}, "
-                  f"G={avg_color_rgb[1]:.2f}, "
-                  f"B={avg_color_rgb[0]:.2f}")
+            reacquired = lost_frames > 0
+            if s_cx is None or lost_frames > LOST_HOLD_FRAMES:
+                s_cx, s_cy, s_area = raw_cx, raw_cy, raw_area
+            else:
+                a = SMOOTH_ALPHA
+                s_cx = a * raw_cx + (1 - a) * s_cx
+                s_cy = a * raw_cy + (1 - a) * s_cy
+                s_area = a * raw_area + (1 - a) * s_area
+            lock = (s_cx, s_cy)
+            lost_frames = 0
 
-            # Yaw control
-            error_yaw = cx - CX_REF
-            derivative_yaw = error_yaw - prev_error_yaw
-            yaw_speed = int(Kp_yaw * error_yaw + Kd_yaw * derivative_yaw)
-            yaw_speed = int(np.clip(yaw_speed, -90, 90))
+            error_yaw = s_cx - CX_REF
+            error_z = CY_REF - s_cy
+            # Small area = far away -> go forward; big area = too close -> go back.
+            error_fb = (AREA_REF - s_area) / AREA_REF
 
-            # Height (z) control
-            error_z = CY_REF - cy
-            derivative_z = error_z - prev_error_z
-            ud = int(Kp_z * error_z + Kd_z * derivative_z)
-            ud = int(np.clip(ud, -20, 20))
+            # Re-seed the D terms after a dropout so they don't kick
+            if reacquired:
+                prev_error_yaw, prev_error_z, prev_error_fb = error_yaw, error_z, error_fb
 
-            # send_rc_control(lr, fb, ud, yaw)
-            tl_drone.send_rc_control(0, 0, ud, yaw_speed)
-            prev_error_yaw = error_yaw
-            prev_error_z = error_z
+            # Yaw (center horizontally by rotating)
+            yaw_speed = Kp_yaw * error_yaw + Kd_yaw * (error_yaw - prev_error_yaw)
+            yaw_speed = shape_cmd(int(np.clip(yaw_speed, -90, 90)), error_yaw, YAW_DEADBAND_PX)
 
-            cv2.rectangle(frame, (x, y), (x+w, y+h), (0, 255, 0), 2)
-            cv2.circle(frame, (cx, cy), 5, (255, 0, 0), -1)
-            cv2.putText(frame, "Green detected", (10, 30),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            # Height (center vertically -> follows up/down)
+            ud = Kp_z * error_z + Kd_z * (error_z - prev_error_z)
+            ud = shape_cmd(int(np.clip(ud, -UD_LIMIT, UD_LIMIT)), error_z, Z_DEADBAND_PX)
+
+            # Distance (follows when you move away/closer)
+            if abs(error_fb) < FB_DEADBAND:
+                fb = 0
+            else:
+                fb = Kp_fb * error_fb + Kd_fb * (error_fb - prev_error_fb)
+                fb = int(np.clip(fb, -FB_LIMIT, FB_LIMIT))
+                if fb * error_fb > 0 and abs(fb) < MIN_RC:
+                    fb = int(np.sign(fb) * MIN_RC)
+
+            prev_error_yaw, prev_error_z, prev_error_fb = error_yaw, error_z, error_fb
+            last_cmd = (0, fb, ud, yaw_speed)
+            status = "TRACK"
+
+            cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 255), 2)
+            cv2.circle(frame, (int(s_cx), int(s_cy)), 5, (0, 0, 255), -1)
         else:
-            print("[INFO] Green not detected.")
-            tl_drone.send_rc_control(0, 0, 0, 0)
+            lost_frames += 1
+            if lost_frames <= LOST_HOLD_FRAMES:
+                # Brief dropout: keep turning/climbing toward where it went,
+                # but never drive forward blind
+                _, _, ud_h, yaw_h = last_cmd
+                last_cmd = (0, 0, ud_h, yaw_h)
+                status = "HOLD"
+            else:
+                last_cmd = (0, 0, 0, 0)
+                status = "LOST"
+            if lost_frames > LOST_RESET_FRAMES:
+                lock = None
+
+        # send_rc_control(lr, fb, ud, yaw)
+        tl_drone.send_rc_control(*last_cmd)
+
+        _, fb_c, ud_c, yaw_c = last_cmd
+        color = {"TRACK": (0, 200, 0), "HOLD": (0, 200, 255), "LOST": (0, 0, 255)}[status]
+        cv2.putText(frame, f"{status}  fb={fb_c} ud={ud_c} yaw={yaw_c}", (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+
+        t = time.time() - t0
+        if status == "TRACK":
+            log.write(f"{t:.2f},{status},{s_cx:.0f},{s_cy:.0f},{s_area:.0f},"
+                      f"{solidity:.2f},{lost_frames},{mask_max:.0f},{fb_c},{ud_c},{yaw_c}\n")
+        else:
+            log.write(f"{t:.2f},{status},,,,,{lost_frames},{mask_max:.0f},"
+                      f"{fb_c},{ud_c},{yaw_c}\n")
+        n += 1
+        if n % 10 == 0:
+            log.flush()
+            print(f"[{status}] area={s_area or 0:.0f} (AREA_REF={AREA_REF}) "
+                  f"fb={fb_c} ud={ud_c} yaw={yaw_c}")
 
         ok, buf = cv2.imencode('.jpg', frame,
                                [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
@@ -175,6 +325,8 @@ def control_loop():
         elapsed = time.time() - loop_start
         if elapsed < period:
             time.sleep(period - elapsed)
+
+    log.close()
 
 
 server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
